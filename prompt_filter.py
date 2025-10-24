@@ -8,6 +8,7 @@ import os
 from openai import OpenAI
 # from glin_profanity import Filter, SeverityLevel
 from better_profanity import profanity
+from dotenv import load_dotenv
 
 
 app = FastAPI(title="Content Filter API")
@@ -18,8 +19,9 @@ class ContentFilter:
         # self.filter_instance = Filter({
         #     "languages": ["english", "italian"]
         # })
-        self.OLLAMA_URL = "http://192.168.10.19:11434"  
-        self.OLLAMA_MODEL = "llama3.2:3b"
+        load_dotenv()
+        self.OLLAMA_URL = os.getenv("OLLAMA_URL")
+        self.OLLAMA_MODEL = os.getenv("OLLAMA_MODEL")
         self.BAD_WORDS_URL = "https://raw.githubusercontent.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/master/it"
         self.CACHE_FILE = "bad_words_it_cache.txt"
 

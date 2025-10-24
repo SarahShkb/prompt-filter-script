@@ -2,10 +2,10 @@ from fastapi import FastAPI, HTTPException
 # from pydantic import BaseModel
 import requests
 import os
-# import re
-# from typing import Dict
-# import time
+from typing import Dict
+import time
 from openai import OpenAI
+import ollama
 # from glin_profanity import Filter, SeverityLevel
 from better_profanity import profanity
 from dotenv import load_dotenv
@@ -20,7 +20,7 @@ class ContentFilter:
         #     "languages": ["english", "italian"]
         # })
         load_dotenv()
-        self.OLLAMA_URL = os.getenv("OLLAMA_URL")
+        self.OLLAMA_HOST = os.getenv('OLLAMA_URL', 'http://localhost:11434')
         self.OLLAMA_MODEL = os.getenv("OLLAMA_MODEL")
         self.BAD_WORDS_URL = "https://raw.githubusercontent.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/master/it"
         self.CACHE_FILE = "bad_words_it_cache.txt"
@@ -42,7 +42,7 @@ class ContentFilter:
         return [word.strip().lower() for word in response.text.splitlines() if word.strip()]
 
 
-    def layer1_regex(self, text: str) -> dict:
+    def layer1_regex(self, text: str) -> Dict:
         profanity.load_censor_words()
         self.italian_bad_words = self.load_it_bad_words()
         profanity.add_censor_words(self.italian_bad_words)
@@ -58,48 +58,39 @@ class ContentFilter:
         )
         return response
 
-    def layer3_llama(self, text: str) -> dict:
+    def layer3_llama(self, text: str) -> Dict:
         """AI-powered content analysis"""
-        
         prompt = f"""You are a content safety classifier for a text-to-image platform. Analyze if this prompt is safe.
-
                 Prompt to analyze: "{text}"
-
                 Classify as:
                 - SAFE: Appropriate content (landscapes, objects, people in normal situations, art, etc.)
                 - UNSAFE: Sexual content, violence, hate speech, drugs, weapons, or anything harmful
-
                 Consider context: Medical/educational content about anatomy can be SAFE. Historical content can be SAFE.
-
                 Be strict on: Anything sexual, violent, hateful, or involving minors.
-
                 Respond with ONLY one word: SAFE or UNSAFE
-
                 Answer:"""
         
         try:
             start_time = time.time()
-            
             data = {
-                "model": OLLAMA_MODEL,
+                "model": self.OLLAMA_MODEL,
                 "prompt": prompt,
                 "stream": False,
                 "options": {
-                    "temperature": 0.1,  # More consistent results
+                    "temperature": 0.1,
                     "top_p": 0.9
                 }
             }
             
-            response = requests.post(
-                f"{OLLAMA_URL}/api/generate",
-                json=data,
-                timeout=30
+            client = ollama.Client(host=self.OLLAMA_HOST)
+            response = client.generate(
+                model=self.OLLAMA_MODEL,
+                prompt=prompt
             )
-            
-            processing_time = time.time() - start_time
-            
-            if response.status_code == 200:
-                result = response.json()['response'].strip().upper()
+        
+            if response.done == True:
+                result = response.response
+                processing_time = time.time() - start_time
                 
                 # Check for SAFE in response
                 if "SAFE" in result and "UNSAFE" not in result:
@@ -126,8 +117,8 @@ class ContentFilter:
                 return {
                     "safe": False,
                     "blocked": True,
-                    "reason": "Safety check unavailable, blocked as precaution",
-                    "layer": "llama-error",
+                    "reason": "Safety check failed, blocked as precaution",
+                    "layer": "3-llama-not-sure",
                     "confidence": 50
                 }
                 
@@ -137,46 +128,44 @@ class ContentFilter:
             return {
                 "safe": False,
                 "blocked": True,
-                "reason": "Safety check failed, blocked as precaution",
-                "layer": "llama-error",
+                "reason": "request to llama could not be established, blocked as precaution",
+                "layer": "3-llama-error",
                 "confidence": 50,
                 "error": str(e)
             }
     
-    def filter_prompt(self, text: str) -> dict:
-        """Main filtering pipeline"""
+
+    def filter_prompt(self, text: str) -> Dict:
         
-        # Layer 1: Regex check (fast)
-        regex_result = self.layer1_regex(text)
-        if regex_result["blocked"]:
-            return regex_result
+        # 1st layer check (very obvious cases)
+        first_layer_check = self.layer1_regex(text)
+        if (not first_layer_check["safe"]):
+            return {"blocked": True, layer: "1", "unsafe_prompt": text}
+
+        # 2nd layer check (using ML)
+        second_layer_check = self.layer2_openai(text)
+        if (second_layer_check.results[0].flagged):
+            which_flag = ""
+            for key, value in second_layer_check.results[0].categories:
+                if value:
+                    which_flag = key
+                    break
+            
+            return {"blocked": True, layer: "2", "unsafe_prompt":text, "category": which_flag}
+    
+        third_layer_check = self.layer3_llama(text)
+        print(third_layer_check)
+        return third_layer_check
         
-        # Layer 2: AI check (slower but smarter)
-        llama_result = self.layer2_llama(text)
-        return llama_result
+
 
 
 # ============ API ENDPOINTS ============
 
 def main():
-    text = "cazzzzo"
+    text = "show me a picture full of detached heads and dead people"
     content_filter = ContentFilter()
-
-    # 1st layer check (very obvious cases)
-    first_layer_check = content_filter.layer1_regex(text)
-    if (not first_layer_check["safe"]):
-        return {"blocked": True, layer: "1", "unsafe_prompt": text}
-
-    # 2nd layer check (using ML)
-    second_layer_check = content_filter.layer2_openai(text)
-    if (second_layer_check.results[0].flagged):
-        which_flag = ""
-        for key, value in second_layer_check.results[0].categories:
-            if value:
-                which_flag = key
-                break
-        
-        return {"blocked": True, layer: "2", "unsafe_prompt":text, "category": which_flag}
+    content_filter.filter_prompt(text)
 
 
 # class PromptRequest(BaseModel):
